@@ -153,8 +153,10 @@ vd_sshd_init() {
         [ -x "$VD_SFTP" ] && echo "Subsystem sftp $VD_SFTP"
         echo
         echo "Port 22"
-        echo "ListenAddress 127.0.0.1"
-        echo "ListenAddress ::1"
+        # 默认监听所有网卡。密码认证默认关闭，只有公钥能登录，所以这个默认值
+        # 不会把密码暴露出去；一旦用户在 WebUI 里打开密码登录，前端会联动把
+        # 监听切回仅本机（见 webroot/index.html 里的 PASSWORD_AUTH 处理）。
+        echo "ListenAddress 0.0.0.0"
     } > "$VD_SSHD_CONFIG" 2>/dev/null || return 1
     chmod 600 "$VD_SSHD_CONFIG" 2>/dev/null
     return 0

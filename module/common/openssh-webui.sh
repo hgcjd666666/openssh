@@ -156,7 +156,7 @@ case "$1" in
     LISTEN_IPV4="$(echo "$_listen"     | cut -d' ' -f3)"
     LISTEN_IPV6="$(echo "$_listen"     | cut -d' ' -f4)"
     LISTEN_ADDRESSES="$(echo "$_listen" | cut -d' ' -f5)"
-    : "${LISTEN_LOOPBACK:=0}"; : "${LISTEN_ALL:=0}"
+    : "${LISTEN_LOOPBACK:=0}"; : "${LISTEN_ALL:=1}"
     : "${LISTEN_IPV4:=1}";     : "${LISTEN_IPV6:=0}"
 
     PORT="$(vd_port)"

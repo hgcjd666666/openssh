@@ -366,6 +366,18 @@ async function loadConfig(){
 }
 async function saveConfig(restart){
   const data=collectForm();
+  /* 密码登录 + 监听非回环 = 密码暴露在网络上。模块目前没有密码强度校验，
+     这一组合是可爆破的，所以保存前挡一次；用户确认后仍然放行。 */
+  if(data.PASSWORD_AUTH==="1" && (data.LISTEN_ALL==="1" || data.LISTEN_LOOPBACK!=="1")){
+    let ok=true;
+    try{
+      /* 只有明确点"取消"（返回 false）才拦。WebView 禁用对话框时
+         confirm 可能不存在或返回 undefined，那种情况放行，不能因为
+         宿主不支持就把保存功能锁死。 */
+      if(typeof confirm==="function" && confirm("密码登录已开启，但监听的不只是本机。\n\n密码会暴露给网络上的任何人，而这个模块还没有密码强度校验，可能被暴力破解。\n\n仍要保存吗？")===false) ok=false;
+    }catch(e){}
+    if(!ok){ toast("已取消保存"); return; }
+  }
   const blob=Object.entries(data).map(([k,v])=>k+"="+v).join("\n");
   const out=await apiIn("set-config",b64enc(blob));
   if(out.trim().startsWith("err")){ toast(errText(out),true); return; }
@@ -464,6 +476,23 @@ tabBtns.forEach((b,i)=>{
     if(j!==null){ e.preventDefault(); selectTab(tabBtns[j],true); }
   };
 });
+
+/* ---- 密码登录与监听联动 ----
+   打开密码登录时自动切到"仅监听本机"：模块没有密码强度校验，密码一旦
+   暴露在网络上就是可爆破的。用户之后可以手动取消这个勾选，保存时会再
+   警告一次（见 saveConfig），但不会被硬拦下来。 */
+(function(){
+  const box=$("#toggles"); if(!box) return;
+  box.addEventListener("change",e=>{
+    const t=e.target;
+    if(!t.dataset||t.dataset.k!=="PASSWORD_AUTH"||!t.checked) return;
+    const lp=box.querySelector('[data-k="LISTEN_LOOPBACK"]');
+    const all=box.querySelector('[data-k="LISTEN_ALL"]');
+    if(lp) lp.checked=true;
+    if(all) all.checked=false;
+    toast("密码登录已开启，监听已切到仅本机。要对外放开，手动取消「监听本机」即可。");
+  });
+})();
 
 /* ---- 主题切换（跟随系统 / 深色 / 浅色），持久化 ---- */
 (function(){
