@@ -32,6 +32,7 @@ set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
 set_perm_recursive "$MODPATH/lib" 0 0 0755 0755
 set_perm "$MODPATH/service.sh"                    0 0 0755
 set_perm "$MODPATH/action.sh"                     0 0 0755
+set_perm "$MODPATH/hotinstall.sh"                 0 0 0755
 set_perm "$MODPATH/common/openssh.sh"           0 0 0755
 set_perm "$MODPATH/common/openssh-webui.sh"     0 0 0755
 
@@ -46,4 +47,13 @@ else
 fi
 chmod 700 "$VD_DATA" 2>/dev/null
 
-ui_print "- 完成。打开 WebUI 设置端口/密钥，然后重启（或点操作按钮立即启动）。"
+# 请求热安装。本模块不往 system 分区写任何东西，文件换完、把守护进程重启
+# 一下就是新版本，没必要让用户为了升级重启手机。是否真的热安装由管理器决定：
+# KernelSU 会执行下面的 hotinstall.sh；Magisk/APatch 忽略这两个变量，按常规
+# 流程等下次开机生效。
+export MODULE_HOT_INSTALL_REQUEST=true
+export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+
+ui_print "- 完成。打开 WebUI 设置端口/密钥。"
+ui_print "- 管理器支持热安装时，升级会自动把守护进程重启到新版本；"
+ui_print "  全新安装或不支持时，仍需重启或点操作按钮启动。"
