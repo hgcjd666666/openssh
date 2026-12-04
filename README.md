@@ -106,3 +106,5 @@ Magisk / APatch 会忽略这两个变量，按常规流程等下次开机生效�
 
 本模块自己的代码是 Apache-2.0。捆绑的 OpenSSH 是 BSD 样式，wolfSSL 是 GPL-3.0。
 详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

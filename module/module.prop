@@ -2,5 +2,5 @@ id=openssh
 name=OpenSSH
 version=v0.3
 versionCode=3
-author=HJ
+author=dsh
 description=独立的、拥有 root 权限的 SSH 服务，OpenSSH 10.6p1 后端（arm64）。原生支持 OpenSSH 的 host-bound 公钥认证，端口、监听、密钥、密码、转发全部在 WebUI 里管理，升级支持热安装免重启。警告：登录默认是 ROOT shell。
