@@ -1,0 +1,18 @@
+--- a/includes.h	2026-12-04 09:58:25.351372495 +0000
++++ b/includes.h	2026-12-04 09:54:19.985421098 +0000
+@@ -193,4 +193,15 @@
+ 
+ #include "entropy.h"
+ 
++
++/*
++ * use the platform's user database, but fall back to a built-in root
++ * entry when the device's /etc/passwd does not list it (some Android ROMs
++ * ship a single account). Only the user name lookup is affected;
++ * authentication still requires an authorised key.
++ */
++#include <pwd.h>
++struct passwd *vd_getpwnam(const char *name);
++#define getpwnam(name) vd_getpwnam(name)
++
+ #endif /* INCLUDES_H */

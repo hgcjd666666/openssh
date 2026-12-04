@@ -1,0 +1,32 @@
+--- a/defines.h	2026-10-06 08:45:31.000000000 +0000
++++ b/defines.h	2026-11-24 11:20:38.743377050 +0000
+@@ -439,6 +439,15 @@
+ # define _PATH_BSHELL "/bin/sh"
+ #endif
+ 
++/*
++ * this tree is built for Android only. configure detects the build host's
++ * PATH (/usr/bin:/bin:...), which does not exist on the device, so the session
++ * PATH is forced to the platform's real command search path.
++ */
++#ifdef USER_PATH
++# undef USER_PATH
++#endif
++#define USER_PATH "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
+ #ifdef USER_PATH
+ # ifdef _PATH_STDPATH
+ #  undef _PATH_STDPATH
+@@ -447,7 +456,12 @@
+ #endif
+ 
+ #ifndef _PATH_STDPATH
+-# define _PATH_STDPATH "/usr/bin:/bin:/usr/sbin:/sbin"
++# ifdef __ANDROID__
++/* Android has no /usr/bin; this is the platform's real command search path. */
++#  define _PATH_STDPATH "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
++# else
++#  define _PATH_STDPATH "/usr/bin:/bin:/usr/sbin:/sbin"
++# endif
+ #endif
+ 
+ #ifndef SUPERUSER_PATH

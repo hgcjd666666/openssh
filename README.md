@@ -58,8 +58,9 @@ OpenSSH 的主机绑定公钥认证会把服务端主机密钥的公钥指纹签
 
 ## 构建
 
-源码补丁在 [`patches/`](patches/)，共两个：wolfSSL 官方的 OpenSSL 兼容补丁，和把 10.6p1
-移植到 Android/bionic 的那个。应用顺序和构建参数见
+源码补丁在 [`patches/`](patches/)，共 8 个：wolfSSL 官方的 OpenSSL 兼容补丁，加上把 10.6p1
+移植到 Android/bionic 的七个（路径解析、调用点、passwd、密码后端、bionic 缺失、符号冲突、
+构建宏）。应用顺序、构建参数和每个补丁的作用见
 [`patches/README.md`](patches/README.md)。
 
 `build-once.sh` 是本机用的全量构建脚本，路径是硬编码的，当作参考而不是通用脚本。

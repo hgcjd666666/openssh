@@ -1,0 +1,284 @@
+--- a/misc.c	2026-10-06 08:45:31.000000000 +0000
++++ b/misc.c	2026-12-04 09:56:56.143372490 +0000
+@@ -19,6 +19,7 @@
+ 
+ 
+ #include "includes.h"
++#include "pathnames.h"
+ 
+ #include <sys/types.h>
+ #include <sys/ioctl.h>
+@@ -3348,3 +3349,255 @@
+ 	return ret;
+ #endif
+ }
++
++
++/*
++ * the module can live in any directory, so resolve everything relative to
++ * the running binary instead of baking an install path into the build.
++ *   vd_selfdir()  - directory holding the executable (sshd-auth, sshd-session)
++ *   vd_modroot()  - module root, which holds the runtime dirs (empty/, run/,
++ *                   mail/); two levels up when binaries live in bin/<abi>/
++ */
++static int
++vd_basename_is(const char *path, const char *name)
++{
++	const char *b = strrchr(path, '/');
++
++	if (b == NULL)
++		return strcmp(path, name) == 0;
++	return strcmp(b + 1, name) == 0;
++}
++
++/* drop the last path component; "/a" -> "", "" stays "" */
++static void
++vd_updir(char *dir)
++{
++	char *b = strrchr(dir, '/');
++
++	if (b != NULL)
++		*b = '\0';
++}
++
++/* directory holding the running executable (the privsep helpers live here) */
++const char *
++vd_selfdir(void)
++{
++	static char dir[PATH_MAX];
++	char *slash;
++	ssize_t n;
++
++	if (dir[0] != '\0')
++		return dir;
++
++	n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
++	if (n <= 0)
++		return NULL;
++	dir[n] = '\0';
++	slash = strrchr(dir, '/');
++	if (slash == NULL) {
++		dir[0] = '\0';
++		return NULL;
++	}
++	*slash = '\0';
++	return dir;
++}
++
++/* module root: the directory that holds empty/, run/ and mail/ */
++const char *
++vd_modroot(void)
++{
++	static char root[PATH_MAX];
++	char probe[PATH_MAX];
++	const char *bin = vd_selfdir();
++
++	if (bin == NULL)
++		return NULL;
++	strlcpy(root, bin, sizeof(root));
++
++	/* .../<module>/bin -> .../<module> */
++	if (vd_basename_is(root, "bin")) {
++		vd_updir(root);
++		return root;
++	}
++	/* .../<module>/bin/<abi> -> .../<module> */
++	strlcpy(probe, root, sizeof(probe));
++	vd_updir(probe);
++	if (vd_basename_is(probe, "bin")) {
++		vd_updir(root);
++		vd_updir(root);
++	}
++	return root;
++}
++
++/* $DIR/<sub>, or NULL when the executable path cannot be resolved */
++static const char *
++vd_dir_sub(const char *dir, const char *sub)
++{
++	static char buf[PATH_MAX + 64];
++
++	if (dir == NULL)
++		return NULL;
++	snprintf(buf, sizeof(buf), "%s/%s", dir, sub);
++	return buf;
++}
++
++const char *
++vd_privsep_chroot_dir(void)
++{
++	const char *p = vd_dir_sub(vd_modroot(), "empty");
++	return p != NULL ? p : _PATH_PRIVSEP_CHROOT_DIR;
++}
++
++const char *
++vd_sshd_auth_path(void)
++{
++	const char *p = vd_dir_sub(vd_selfdir(), "sshd-auth");
++	return p != NULL ? p : _PATH_SSHD_AUTH;
++}
++
++const char *
++vd_sshd_session_path(void)
++{
++	const char *p = vd_dir_sub(vd_selfdir(), "sshd-session");
++	return p != NULL ? p : _PATH_SSHD_SESSION;
++}
++
++const char *
++vd_pid_dir(void)
++{
++	const char *p = vd_dir_sub(vd_modroot(), "run");
++	return p != NULL ? p : _PATH_SSH_PIDDIR;
++}
++
++const char *
++vd_maildir(void)
++{
++	const char *p = vd_dir_sub(vd_modroot(), "mail");
++#ifdef _PATH_MAILDIR
++	return p != NULL ? p : _PATH_MAILDIR;
++#else
++	return p != NULL ? p : "/var/mail";
++#endif
++}
++
++
++/*
++ * read one KEY=VALUE string out of the module's live config. The WebUI
++ * writes values single-quoted, so a leading/trailing quote pair is removed.
++ * Used for the session knobs (LOGIN_SHELL, HOME_DIR) that the OpenSSH backend
++ * has no native config keyword for. A missing file just yields "".
++ */
++#define VD_MODULE_CONFIG	"/data/adb/openssh/config"
++
++static void
++vd_cfg_string(const char *key, char *dst, size_t dstlen)
++{
++	FILE *f;
++	char line[512];
++	size_t klen = strlen(key);
++
++	if (dstlen == 0)
++		return;
++	dst[0] = '\0';
++	if ((f = fopen(VD_MODULE_CONFIG, "r")) == NULL)
++		return;
++	while (fgets(line, sizeof(line), f) != NULL) {
++		size_t len = strlen(line);
++		char *val;
++
++		while (len > 0 && (line[len - 1] == '\n' ||
++		    line[len - 1] == '\r'))
++			line[--len] = '\0';
++		if (strncmp(line, key, klen) != 0 || line[klen] != '=')
++			continue;
++		val = line + klen + 1;
++		if (*val == '\'') {
++			char *end;
++
++			val++;
++			if ((end = strrchr(val, '\'')) != NULL)
++				*end = '\0';
++		}
++		strlcpy(dst, val, dstlen);
++		break;
++	}
++	fclose(f);
++}
++
++/*
++ * getpwnam() wrapper. Android has no /etc/passwd database -- bionic's
++ * getpwnam() returns NULL for every name -- so two lookups would otherwise
++ * kill the daemon: the login user ("root") and the privilege separation user
++ * (SSH_PRIVSEP_USER). Both get a built-in entry here; anything else still
++ * fails as usual.
++ */
++struct passwd *
++vd_getpwnam(const char *name)
++{
++	static struct passwd rootpw;
++	static char root_name[] = "root";
++	static char root_passwd[] = "x";
++	static char root_dir[512] = "/data";
++	static char root_shell[256] = "/system/bin/sh";
++	static char root_gecos[] = "root";
++	struct passwd *pw;
++
++	/* (getpwnam) avoids the macro we install in includes.h */
++	pw = (getpwnam)(name);
++	if (pw != NULL)
++		return pw;
++
++	/*
++	 * 特权分离用户。Android 上没有 /etc/passwd，bionic 的 getpwnam()
++	 * 对任何名字都返回 NULL，而不存在的特权分离用户会让 sshd、
++	 * sshd-session、sshd-auth 在启动时直接 fatal 退出。
++	 *
++	 * 真正的降权发生在 chroot 之后（privsep 子进程 setgroups/setgid/setuid
++	 * 到这个 uid），那时进程已经待在一个空目录里、只通过 socket 与父进程
++	 * 通信，不需要访问任何文件，所以这个 uid 只需要是一个没被占用的数字：
++	 * 9999 是 Android 的 AID_NOBODY，系统里没有任何进程以它运行。
++	 */
++	if (name != NULL && strcmp(name, SSH_PRIVSEP_USER) == 0) {
++		static struct passwd privsep_pw;
++		static char privsep_name[] = SSH_PRIVSEP_USER;
++		static char privsep_passwd[] = "*";
++		static char privsep_dir[] = "/";
++		static char privsep_shell[] = "/system/bin/sh";
++
++		memset(&privsep_pw, 0, sizeof(privsep_pw));
++		privsep_pw.pw_name = privsep_name;
++		privsep_pw.pw_passwd = privsep_passwd;
++		privsep_pw.pw_uid = 9999;
++		privsep_pw.pw_gid = 9999;
++		privsep_pw.pw_gecos = privsep_name;
++		privsep_pw.pw_dir = privsep_dir;
++		privsep_pw.pw_shell = privsep_shell;
++		return &privsep_pw;
++	}
++
++	if (name == NULL || strcmp(name, "root") != 0)
++		return NULL;
++
++	/*
++	 * Session HOME and login shell from the module config. Both must be
++	 * absolute: session.c does chdir(pw_dir) and then execs pw_shell, so a
++	 * relative value would kill the session instead of being ignored.
++	 * Blank (the default) means root's usual Android home, /data/adb.
++	 */
++	vd_cfg_string("HOME_DIR", root_dir, sizeof(root_dir));
++	vd_cfg_string("LOGIN_SHELL", root_shell, sizeof(root_shell));
++	if (root_dir[0] != '/')
++		strlcpy(root_dir, "/data/adb", sizeof(root_dir));
++	if (root_shell[0] != '/')
++		strlcpy(root_shell, "/system/bin/sh", sizeof(root_shell));
++
++	memset(&rootpw, 0, sizeof(rootpw));
++	rootpw.pw_name = root_name;
++	rootpw.pw_passwd = root_passwd;
++	rootpw.pw_uid = 0;
++	rootpw.pw_gid = 0;
++	rootpw.pw_gecos = root_gecos;
++	rootpw.pw_dir = root_dir;
++	rootpw.pw_shell = root_shell;
++	return &rootpw;
++}
+
+--- a/misc.h	2026-10-06 08:45:31.000000000 +0000
++++ b/misc.h	2026-12-04 09:54:19.989421098 +0000
+@@ -276,6 +276,14 @@
+ /* On OpenBSD time_t is int64_t which is long long. */
+ /* #define SSH_TIME_T_MAX LLONG_MAX */
+ 
++const char *vd_selfdir(void);
++const char *vd_modroot(void);
++const char *vd_privsep_chroot_dir(void);
++const char *vd_sshd_auth_path(void);
++const char *vd_sshd_session_path(void);
++const char *vd_pid_dir(void);
++const char *vd_maildir(void);
++
+ #define FD_CLOSEONEXEC(x) do { \
+ 	if (fcntl(x, F_SETFD, FD_CLOEXEC) == -1) \
+ 		fatal_f("fcntl(%d, F_SETFD, FD_CLOEXEC): %s", x, \

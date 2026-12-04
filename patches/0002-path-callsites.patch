@@ -1,0 +1,88 @@
+--- a/sshd.c	2026-10-06 08:45:31.000000000 +0000
++++ b/sshd.c	2026-12-04 09:54:19.993421098 +0000
+@@ -1760,19 +1760,21 @@
+ 	endpwent();
+ 
+ 	if (need_chroot) {
+-		if ((stat(_PATH_PRIVSEP_CHROOT_DIR, &sb) == -1) ||
++		const char *privsep_dir = vd_privsep_chroot_dir();
++
++		if ((stat(privsep_dir, &sb) == -1) ||
+ 		    (S_ISDIR(sb.st_mode) == 0))
+ 			fatal("Missing privilege separation directory: %s",
+-			    _PATH_PRIVSEP_CHROOT_DIR);
++			    privsep_dir);
+ #ifdef HAVE_CYGWIN
+-		if (check_ntsec(_PATH_PRIVSEP_CHROOT_DIR) &&
++		if (check_ntsec(privsep_dir) &&
+ 		    (sb.st_uid != getuid () ||
+ 		    (sb.st_mode & (S_IWGRP|S_IWOTH)) != 0))
+ #else
+ 		if (sb.st_uid != 0 || (sb.st_mode & (S_IWGRP|S_IWOTH)) != 0)
+ #endif
+ 			fatal("%s must be owned by root and not group or "
+-			    "world-writable.", _PATH_PRIVSEP_CHROOT_DIR);
++			    "world-writable.", privsep_dir);
+ 	}
+ 
+ 	if (test_flag > 1)
+
+--- a/sshd-auth.c	2026-10-06 08:45:31.000000000 +0000
++++ b/sshd-auth.c	2026-12-04 09:54:19.993421098 +0000
+@@ -187,8 +187,10 @@
+ 	/* Demote the child */
+ 	if (privsep_chroot) {
+ 		/* Change our root directory */
+-		if (chroot(_PATH_PRIVSEP_CHROOT_DIR) == -1)
+-			fatal("chroot(\"%s\"): %s", _PATH_PRIVSEP_CHROOT_DIR,
++		const char *privsep_dir = vd_privsep_chroot_dir();
++
++		if (chroot(privsep_dir) == -1)
++			fatal("chroot(\"%s\"): %s", privsep_dir,
+ 			    strerror(errno));
+ 		if (chdir("/") == -1)
+ 			fatal("chdir(\"/\"): %s", strerror(errno));
+
+--- a/servconf.c	2026-10-06 08:45:31.000000000 +0000
++++ b/servconf.c	2026-12-04 09:54:19.997421098 +0000
+@@ -340,8 +340,14 @@
+ 		options->ports[options->num_ports++] = SSH_DEFAULT_PORT;
+ 	if (options->listen_addrs == NULL)
+ 		add_listen_addr(options, NULL, NULL, 0);
+-	if (options->pid_file == NULL)
+-		options->pid_file = xstrdup(_PATH_SSH_DAEMON_PID_FILE);
++	if (options->pid_file == NULL) {
++		const char *piddir = vd_pid_dir();
++
++		if (piddir != NULL)
++			xasprintf(&options->pid_file, "%s/sshd.pid", piddir);
++		else
++			options->pid_file = xstrdup(_PATH_SSH_DAEMON_PID_FILE);
++	}
+ 	if (options->moduli_file == NULL)
+ 		options->moduli_file = xstrdup(_PATH_DH_MODULI);
+ 	if (options->xauth_location == NULL)
+@@ -419,9 +425,9 @@
+ 	if (options->sk_provider == NULL)
+ 		options->sk_provider = xstrdup("internal");
+ 	if (options->sshd_session_path == NULL)
+-		options->sshd_session_path = xstrdup(_PATH_SSHD_SESSION);
++		options->sshd_session_path = xstrdup(vd_sshd_session_path());
+ 	if (options->sshd_auth_path == NULL)
+-		options->sshd_auth_path = xstrdup(_PATH_SSHD_AUTH);
++		options->sshd_auth_path = xstrdup(vd_sshd_auth_path());
+ 	if (options->pubkey_auth_options == -1) {
+ 		options->pubkey_auth_options = 0;
+ 		options->max_pubkey_ok = DEFAULT_AUTH_FAIL_MAX;
+
+--- a/session.c	2026-10-06 08:45:31.000000000 +0000
++++ b/session.c	2026-12-04 09:54:19.993421098 +0000
+@@ -1009,7 +1009,7 @@
+ 
+ 	if (!options.use_pam) {
+ 		snprintf(buf, sizeof buf, "%.200s/%.50s",
+-		    _PATH_MAILDIR, pw->pw_name);
++		    vd_maildir(), pw->pw_name);
+ 		child_set_env(&env, &envsize, "MAIL", buf);
+ 	}
+ 

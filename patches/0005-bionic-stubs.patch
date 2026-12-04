@@ -1,0 +1,88 @@
+--- a/openbsd-compat/explicit_bzero.c	2026-10-06 08:45:31.000000000 +0000
++++ b/openbsd-compat/explicit_bzero.c	2026-11-23 17:00:39.804000264 +0000
+@@ -39,7 +39,12 @@
+  * Indirect bzero through a volatile pointer to hopefully avoid
+  * dead-store optimisation eliminating the call.
+  */
+-static void (* volatile ssh_bzero)(void *, size_t) = bzero;
++static void
++ssh_bzero_impl(void *p, size_t n)
++{
++	(void)memset(p, 0, n);
++}
++static void (* volatile ssh_bzero)(void *, size_t) = ssh_bzero_impl;
+ 
+ void
+ explicit_bzero(void *p, size_t n)
+
+--- a/openbsd-compat/getrrsetbyname.c	2026-10-06 08:45:31.000000000 +0000
++++ b/openbsd-compat/getrrsetbyname.c	2026-11-23 17:00:39.804000264 +0000
+@@ -1,3 +1,4 @@
++#ifndef __ANDROID__
+ /* $OpenBSD: getrrsetbyname.c,v 1.11 2007/10/11 18:36:41 jakob Exp $ */
+ 
+ /*
+@@ -647,3 +648,32 @@
+ }
+ 
+ #endif /*  !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS) */
++
++#else /* __ANDROID__ */
++
++#include "getrrsetbyname.h"
++
++/*
++ * bionic's resolver exposes an opaque struct __res_state and no RES_INIT, so
++ * the portable BIND resolver code above cannot be built. SSHFP lookups report
++ * failure; callers treat that as "not verified", which fails closed.
++ */
++int
++getrrsetbyname(const char *hostname, unsigned int rdclass, unsigned int rdtype,
++    unsigned int flags, struct rrsetinfo **res)
++{
++	(void)hostname;
++	(void)rdclass;
++	(void)rdtype;
++	(void)flags;
++	(void)res;
++	return ERRSET_FAIL;
++}
++
++void
++freerrset(struct rrsetinfo *rrset)
++{
++	(void)rrset;
++}
++
++#endif /* __ANDROID__ */
+
+--- a/openbsd-compat/xcrypt.c	2026-10-06 08:45:31.000000000 +0000
++++ b/openbsd-compat/xcrypt.c	2026-11-23 17:00:12.356000263 +0000
+@@ -94,6 +94,19 @@
+ 	return salt;
+ }
+ 
++#if !defined(HAVE_CRYPT) && !defined(HAVE_DES_CRYPT)
++/*
++ * bionic has no crypt(3): password authentication is unavailable on this
++ * platform. Fail closed instead of accepting anything.
++ */
++char *
++xcrypt(const char *password, const char *salt)
++{
++	(void)password;
++	(void)salt;
++	return NULL;
++}
++#else
+ char *
+ xcrypt(const char *password, const char *salt)
+ {
+@@ -119,6 +132,7 @@
+ 
+ 	return crypted;
+ }
++#endif
+ 
+ /*
+  * Handle shadowed password systems in a cleaner way for portable
