@@ -1,0 +1,7 @@
+# 构建输入/输出，不进仓库
+/src/
+/build/
+/pristine/
+*.zip
+*.7z
+*.tar.gz

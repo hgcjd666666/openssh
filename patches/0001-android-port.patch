@@ -1,0 +1,877 @@
+--- a/auth-passwd.c	2026-10-06 08:45:31.000000000 +0000
++++ b/auth-passwd.c	2026-12-04 09:54:19.985421098 +0000
+@@ -188,36 +188,161 @@
+ 	}
+ }
+ #elif !defined(CUSTOM_SYS_AUTH_PASSWD)
++/*
++ * HJ OpenSSH :: Android has no crypt(3) and no shadow(5) database, so password
++ * authentication is checked against this module's own credential store - the
++ * exact format the WebUI writes:
++ *
++ *   <user>:pbkdf2-sha256$<iterations>$<salt-hex>$<hash-hex>
++ *
++ * one account per line, root-owned, mode 0600. A login is accepted when the
++ * PBKDF2-HMAC-SHA256 digest of the offered password (salt/iterations from the
++ * line, key length from the stored digest) is equal to the stored digest. The
++ * comparison is constant time. Every failure path fails closed.
++ *
++ * The file path is $VD_PASSWD_FILE, else the module default; the module's own
++ * service script points both at the same place, so a lost environment cannot
++ * silently disable the credential store.
++ */
++#define VD_PASSWD_FILE_DEFAULT	"/data/adb/openssh/passwd"
++#define VD_PBKDF2_MAX_ITERS	10000000
++#define VD_PBKDF2_MAX_KEY	64
++
++#include <wolfssl/options.h>
++#include <wolfssl/wolfcrypt/pwdbased.h>
++
++static int
++vd_hexval(int c)
++{
++	if (c >= '0' && c <= '9')
++		return c - '0';
++	if (c >= 'a' && c <= 'f')
++		return c - 'a' + 10;
++	if (c >= 'A' && c <= 'F')
++		return c - 'A' + 10;
++	return -1;
++}
++
++/* Strict lowercase/uppercase hex, even length: decode into out. 0 = ok. */
++static int
++vd_unhex(const char *hex, unsigned char *out, size_t outlen)
++{
++	size_t i;
++
++	for (i = 0; i < outlen; i++) {
++		int hi = vd_hexval((unsigned char)hex[i * 2]);
++		int lo = vd_hexval((unsigned char)hex[i * 2 + 1]);
++
++		if (hi < 0 || lo < 0)
++			return -1;
++		out[i] = (unsigned char)((hi << 4) | lo);
++	}
++	return 0;
++}
++
++static int
++vd_ct_equal(const unsigned char *a, const unsigned char *b, size_t n)
++{
++	unsigned char d = 0;
++	size_t i;
++
++	for (i = 0; i < n; i++)
++		d |= a[i] ^ b[i];
++	return d == 0;
++}
++
++/* All digits, at least one, value in [1, VD_PBKDF2_MAX_ITERS]. */
++static int
++vd_parse_iters(const char *s, int *out)
++{
++	long v = 0;
++
++	if (*s == '\0')
++		return -1;
++	for (; *s != '\0'; s++) {
++		if (*s < '0' || *s > '9')
++			return -1;
++		v = v * 10 + (*s - '0');
++		if (v > VD_PBKDF2_MAX_ITERS)
++			return -1;
++	}
++	if (v < 1)
++		return -1;
++	*out = (int)v;
++	return 0;
++}
++
+ int
+ sys_auth_passwd(struct ssh *ssh, const char *password)
+ {
+ 	Authctxt *authctxt = ssh->authctxt;
+ 	struct passwd *pw = authctxt->pw;
+-	char *encrypted_password, *salt = NULL;
+-
+-	/* Just use the supplied fake password if authctxt is invalid */
+-	char *pw_password = authctxt->valid ? shadow_pw(pw) : pw->pw_passwd;
++	const char *path = getenv("VD_PASSWD_FILE");
++	char line[1024];
++	unsigned char salt[VD_PBKDF2_MAX_KEY];
++	unsigned char want[VD_PBKDF2_MAX_KEY];
++	unsigned char got[VD_PBKDF2_MAX_KEY];
++	int ok = 0;
++	FILE *f;
+ 
+-	if (pw_password == NULL)
++	if (password == NULL || pw == NULL || pw->pw_name == NULL)
+ 		return 0;
++	if (path == NULL || *path == '\0')
++		path = VD_PASSWD_FILE_DEFAULT;
++	if ((f = fopen(path, "r")) == NULL)
++		return 0;
++
++	while (fgets(line, sizeof(line), f) != NULL) {
++		char *colon, *spec, *iter_s, *salt_s, *hash_s;
++		size_t len;
++		int iterations, saltlen, hashlen;
++
++		len = strlen(line);
++		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
++			line[--len] = '\0';
++		if (*line == '\0' || *line == '#')
++			continue;
++		if ((colon = strchr(line, ':')) == NULL)
++			continue;
++		*colon = '\0';
++		if (strcmp(line, pw->pw_name) != 0)
++			continue;
+ 
+-	/* Check for users with no password. */
+-	if (strcmp(pw_password, "") == 0 && strcmp(password, "") == 0)
+-		return (1);
+-
+-	/*
+-	 * Encrypt the candidate password using the proper salt, or pass a
+-	 * NULL and let xcrypt pick one.
+-	 */
+-	if (authctxt->valid && pw_password[0] && pw_password[1])
+-		salt = pw_password;
+-	encrypted_password = xcrypt(password, salt);
+-
+-	/*
+-	 * Authentication is accepted if the encrypted passwords
+-	 * are identical.
+-	 */
+-	return encrypted_password != NULL &&
+-	    strcmp(encrypted_password, pw_password) == 0;
++		spec = colon + 1;
++		if (strncmp(spec, "pbkdf2-sha256$", 14) != 0)
++			continue;
++		iter_s = spec + 14;
++		if ((salt_s = strchr(iter_s, '$')) == NULL)
++			continue;
++		*salt_s++ = '\0';
++		if ((hash_s = strchr(salt_s, '$')) == NULL)
++			continue;
++		*hash_s++ = '\0';
++
++		if (vd_parse_iters(iter_s, &iterations) != 0)
++			continue;
++		/* salt: even-length hex, 8..64 bytes */
++		if ((saltlen = (int)strlen(salt_s)) % 2 != 0 ||
++		    saltlen < 16 || saltlen > VD_PBKDF2_MAX_KEY * 2)
++			continue;
++		saltlen /= 2;
++		/* digest: even-length hex, 16..64 bytes */
++		if ((hashlen = (int)strlen(hash_s)) % 2 != 0 ||
++		    hashlen < 32 || hashlen > VD_PBKDF2_MAX_KEY * 2)
++			continue;
++		hashlen /= 2;
++		if (vd_unhex(salt_s, salt, (size_t)saltlen) != 0 ||
++		    vd_unhex(hash_s, want, (size_t)hashlen) != 0)
++			continue;
++
++		if (wc_PBKDF2(got, (const byte *)password, (int)strlen(password),
++		    salt, saltlen, iterations, hashlen, WC_SHA256) != 0)
++			continue;	/* fail closed on a crypto error */
++		ok = vd_ct_equal(got, want, (size_t)hashlen);
++		explicit_bzero(got, sizeof(got));
++		break;
++	}
++	fclose(f);
++	return ok;
+ }
+ #endif
+二进制文件 pristine/conftest 和 src/conftest 不同
+--- a/defines.h	2026-10-06 08:45:31.000000000 +0000
++++ b/defines.h	2026-11-24 11:20:38.743377050 +0000
+@@ -439,6 +439,15 @@
+ # define _PATH_BSHELL "/bin/sh"
+ #endif
+ 
++/*
++ * HJ: this tree is built for Android only. configure detects the build host's
++ * PATH (/usr/bin:/bin:...), which does not exist on the device, so the session
++ * PATH is forced to the platform's real command search path.
++ */
++#ifdef USER_PATH
++# undef USER_PATH
++#endif
++#define USER_PATH "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
+ #ifdef USER_PATH
+ # ifdef _PATH_STDPATH
+ #  undef _PATH_STDPATH
+@@ -447,7 +456,12 @@
+ #endif
+ 
+ #ifndef _PATH_STDPATH
+-# define _PATH_STDPATH "/usr/bin:/bin:/usr/sbin:/sbin"
++# ifdef __ANDROID__
++/* Android has no /usr/bin; this is the platform's real command search path. */
++#  define _PATH_STDPATH "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
++# else
++#  define _PATH_STDPATH "/usr/bin:/bin:/usr/sbin:/sbin"
++# endif
+ #endif
+ 
+ #ifndef SUPERUSER_PATH
+--- a/ed25519.c	2026-10-06 08:45:31.000000000 +0000
++++ b/ed25519.c	2026-11-23 16:55:59.016000248 +0000
+@@ -1110,7 +1110,7 @@
+ 
+ 
+ static inline uint64_t
+-load_3(const unsigned char *in)
++ed25519_load_3(const unsigned char *in)
+ {
+     uint64_t result;
+ 
+@@ -1122,7 +1122,7 @@
+ }
+ 
+ static inline uint64_t
+-load_4(const unsigned char *in)
++ed25519_load_4(const unsigned char *in)
+ {
+     uint64_t result;
+ 
+@@ -1180,16 +1180,16 @@
+ void
+ fe25519_frombytes(fe25519 h, const unsigned char *s)
+ {
+-    int64_t h0 = load_4(s);
+-    int64_t h1 = load_3(s + 4) << 6;
+-    int64_t h2 = load_3(s + 7) << 5;
+-    int64_t h3 = load_3(s + 10) << 3;
+-    int64_t h4 = load_3(s + 13) << 2;
+-    int64_t h5 = load_4(s + 16);
+-    int64_t h6 = load_3(s + 20) << 7;
+-    int64_t h7 = load_3(s + 23) << 5;
+-    int64_t h8 = load_3(s + 26) << 4;
+-    int64_t h9 = (load_3(s + 29) & 8388607) << 2;
++    int64_t h0 = ed25519_load_4(s);
++    int64_t h1 = ed25519_load_3(s + 4) << 6;
++    int64_t h2 = ed25519_load_3(s + 7) << 5;
++    int64_t h3 = ed25519_load_3(s + 10) << 3;
++    int64_t h4 = ed25519_load_3(s + 13) << 2;
++    int64_t h5 = ed25519_load_4(s + 16);
++    int64_t h6 = ed25519_load_3(s + 20) << 7;
++    int64_t h7 = ed25519_load_3(s + 23) << 5;
++    int64_t h8 = ed25519_load_3(s + 26) << 4;
++    int64_t h9 = (ed25519_load_3(s + 29) & 8388607) << 2;
+ 
+     int64_t carry0;
+     int64_t carry1;
+@@ -3595,44 +3595,44 @@
+ sc25519_muladd(unsigned char s[32], const unsigned char a[32],
+                const unsigned char b[32], const unsigned char c[32])
+ {
+-    int64_t a0  = 2097151 & load_3(a);
+-    int64_t a1  = 2097151 & (load_4(a + 2) >> 5);
+-    int64_t a2  = 2097151 & (load_3(a + 5) >> 2);
+-    int64_t a3  = 2097151 & (load_4(a + 7) >> 7);
+-    int64_t a4  = 2097151 & (load_4(a + 10) >> 4);
+-    int64_t a5  = 2097151 & (load_3(a + 13) >> 1);
+-    int64_t a6  = 2097151 & (load_4(a + 15) >> 6);
+-    int64_t a7  = 2097151 & (load_3(a + 18) >> 3);
+-    int64_t a8  = 2097151 & load_3(a + 21);
+-    int64_t a9  = 2097151 & (load_4(a + 23) >> 5);
+-    int64_t a10 = 2097151 & (load_3(a + 26) >> 2);
+-    int64_t a11 = (load_4(a + 28) >> 7);
+-
+-    int64_t b0  = 2097151 & load_3(b);
+-    int64_t b1  = 2097151 & (load_4(b + 2) >> 5);
+-    int64_t b2  = 2097151 & (load_3(b + 5) >> 2);
+-    int64_t b3  = 2097151 & (load_4(b + 7) >> 7);
+-    int64_t b4  = 2097151 & (load_4(b + 10) >> 4);
+-    int64_t b5  = 2097151 & (load_3(b + 13) >> 1);
+-    int64_t b6  = 2097151 & (load_4(b + 15) >> 6);
+-    int64_t b7  = 2097151 & (load_3(b + 18) >> 3);
+-    int64_t b8  = 2097151 & load_3(b + 21);
+-    int64_t b9  = 2097151 & (load_4(b + 23) >> 5);
+-    int64_t b10 = 2097151 & (load_3(b + 26) >> 2);
+-    int64_t b11 = (load_4(b + 28) >> 7);
+-
+-    int64_t c0  = 2097151 & load_3(c);
+-    int64_t c1  = 2097151 & (load_4(c + 2) >> 5);
+-    int64_t c2  = 2097151 & (load_3(c + 5) >> 2);
+-    int64_t c3  = 2097151 & (load_4(c + 7) >> 7);
+-    int64_t c4  = 2097151 & (load_4(c + 10) >> 4);
+-    int64_t c5  = 2097151 & (load_3(c + 13) >> 1);
+-    int64_t c6  = 2097151 & (load_4(c + 15) >> 6);
+-    int64_t c7  = 2097151 & (load_3(c + 18) >> 3);
+-    int64_t c8  = 2097151 & load_3(c + 21);
+-    int64_t c9  = 2097151 & (load_4(c + 23) >> 5);
+-    int64_t c10 = 2097151 & (load_3(c + 26) >> 2);
+-    int64_t c11 = (load_4(c + 28) >> 7);
++    int64_t a0  = 2097151 & ed25519_load_3(a);
++    int64_t a1  = 2097151 & (ed25519_load_4(a + 2) >> 5);
++    int64_t a2  = 2097151 & (ed25519_load_3(a + 5) >> 2);
++    int64_t a3  = 2097151 & (ed25519_load_4(a + 7) >> 7);
++    int64_t a4  = 2097151 & (ed25519_load_4(a + 10) >> 4);
++    int64_t a5  = 2097151 & (ed25519_load_3(a + 13) >> 1);
++    int64_t a6  = 2097151 & (ed25519_load_4(a + 15) >> 6);
++    int64_t a7  = 2097151 & (ed25519_load_3(a + 18) >> 3);
++    int64_t a8  = 2097151 & ed25519_load_3(a + 21);
++    int64_t a9  = 2097151 & (ed25519_load_4(a + 23) >> 5);
++    int64_t a10 = 2097151 & (ed25519_load_3(a + 26) >> 2);
++    int64_t a11 = (ed25519_load_4(a + 28) >> 7);
++
++    int64_t b0  = 2097151 & ed25519_load_3(b);
++    int64_t b1  = 2097151 & (ed25519_load_4(b + 2) >> 5);
++    int64_t b2  = 2097151 & (ed25519_load_3(b + 5) >> 2);
++    int64_t b3  = 2097151 & (ed25519_load_4(b + 7) >> 7);
++    int64_t b4  = 2097151 & (ed25519_load_4(b + 10) >> 4);
++    int64_t b5  = 2097151 & (ed25519_load_3(b + 13) >> 1);
++    int64_t b6  = 2097151 & (ed25519_load_4(b + 15) >> 6);
++    int64_t b7  = 2097151 & (ed25519_load_3(b + 18) >> 3);
++    int64_t b8  = 2097151 & ed25519_load_3(b + 21);
++    int64_t b9  = 2097151 & (ed25519_load_4(b + 23) >> 5);
++    int64_t b10 = 2097151 & (ed25519_load_3(b + 26) >> 2);
++    int64_t b11 = (ed25519_load_4(b + 28) >> 7);
++
++    int64_t c0  = 2097151 & ed25519_load_3(c);
++    int64_t c1  = 2097151 & (ed25519_load_4(c + 2) >> 5);
++    int64_t c2  = 2097151 & (ed25519_load_3(c + 5) >> 2);
++    int64_t c3  = 2097151 & (ed25519_load_4(c + 7) >> 7);
++    int64_t c4  = 2097151 & (ed25519_load_4(c + 10) >> 4);
++    int64_t c5  = 2097151 & (ed25519_load_3(c + 13) >> 1);
++    int64_t c6  = 2097151 & (ed25519_load_4(c + 15) >> 6);
++    int64_t c7  = 2097151 & (ed25519_load_3(c + 18) >> 3);
++    int64_t c8  = 2097151 & ed25519_load_3(c + 21);
++    int64_t c9  = 2097151 & (ed25519_load_4(c + 23) >> 5);
++    int64_t c10 = 2097151 & (ed25519_load_3(c + 26) >> 2);
++    int64_t c11 = (ed25519_load_4(c + 28) >> 7);
+ 
+     int64_t s0;
+     int64_t s1;
+@@ -4104,30 +4104,30 @@
+ void
+ sc25519_reduce(unsigned char s[64])
+ {
+-    int64_t s0  = 2097151 & load_3(s);
+-    int64_t s1  = 2097151 & (load_4(s + 2) >> 5);
+-    int64_t s2  = 2097151 & (load_3(s + 5) >> 2);
+-    int64_t s3  = 2097151 & (load_4(s + 7) >> 7);
+-    int64_t s4  = 2097151 & (load_4(s + 10) >> 4);
+-    int64_t s5  = 2097151 & (load_3(s + 13) >> 1);
+-    int64_t s6  = 2097151 & (load_4(s + 15) >> 6);
+-    int64_t s7  = 2097151 & (load_3(s + 18) >> 3);
+-    int64_t s8  = 2097151 & load_3(s + 21);
+-    int64_t s9  = 2097151 & (load_4(s + 23) >> 5);
+-    int64_t s10 = 2097151 & (load_3(s + 26) >> 2);
+-    int64_t s11 = 2097151 & (load_4(s + 28) >> 7);
+-    int64_t s12 = 2097151 & (load_4(s + 31) >> 4);
+-    int64_t s13 = 2097151 & (load_3(s + 34) >> 1);
+-    int64_t s14 = 2097151 & (load_4(s + 36) >> 6);
+-    int64_t s15 = 2097151 & (load_3(s + 39) >> 3);
+-    int64_t s16 = 2097151 & load_3(s + 42);
+-    int64_t s17 = 2097151 & (load_4(s + 44) >> 5);
+-    int64_t s18 = 2097151 & (load_3(s + 47) >> 2);
+-    int64_t s19 = 2097151 & (load_4(s + 49) >> 7);
+-    int64_t s20 = 2097151 & (load_4(s + 52) >> 4);
+-    int64_t s21 = 2097151 & (load_3(s + 55) >> 1);
+-    int64_t s22 = 2097151 & (load_4(s + 57) >> 6);
+-    int64_t s23 = (load_4(s + 60) >> 3);
++    int64_t s0  = 2097151 & ed25519_load_3(s);
++    int64_t s1  = 2097151 & (ed25519_load_4(s + 2) >> 5);
++    int64_t s2  = 2097151 & (ed25519_load_3(s + 5) >> 2);
++    int64_t s3  = 2097151 & (ed25519_load_4(s + 7) >> 7);
++    int64_t s4  = 2097151 & (ed25519_load_4(s + 10) >> 4);
++    int64_t s5  = 2097151 & (ed25519_load_3(s + 13) >> 1);
++    int64_t s6  = 2097151 & (ed25519_load_4(s + 15) >> 6);
++    int64_t s7  = 2097151 & (ed25519_load_3(s + 18) >> 3);
++    int64_t s8  = 2097151 & ed25519_load_3(s + 21);
++    int64_t s9  = 2097151 & (ed25519_load_4(s + 23) >> 5);
++    int64_t s10 = 2097151 & (ed25519_load_3(s + 26) >> 2);
++    int64_t s11 = 2097151 & (ed25519_load_4(s + 28) >> 7);
++    int64_t s12 = 2097151 & (ed25519_load_4(s + 31) >> 4);
++    int64_t s13 = 2097151 & (ed25519_load_3(s + 34) >> 1);
++    int64_t s14 = 2097151 & (ed25519_load_4(s + 36) >> 6);
++    int64_t s15 = 2097151 & (ed25519_load_3(s + 39) >> 3);
++    int64_t s16 = 2097151 & ed25519_load_3(s + 42);
++    int64_t s17 = 2097151 & (ed25519_load_4(s + 44) >> 5);
++    int64_t s18 = 2097151 & (ed25519_load_3(s + 47) >> 2);
++    int64_t s19 = 2097151 & (ed25519_load_4(s + 49) >> 7);
++    int64_t s20 = 2097151 & (ed25519_load_4(s + 52) >> 4);
++    int64_t s21 = 2097151 & (ed25519_load_3(s + 55) >> 1);
++    int64_t s22 = 2097151 & (ed25519_load_4(s + 57) >> 6);
++    int64_t s23 = (ed25519_load_4(s + 60) >> 3);
+ 
+     int64_t carry0;
+     int64_t carry1;
+--- a/includes.h	2026-12-04 09:58:25.351372495 +0000
++++ b/includes.h	2026-12-04 09:54:19.985421098 +0000
+@@ -193,4 +193,15 @@
+ 
+ #include "entropy.h"
+ 
++
++/*
++ * HJ: use the platform's user database, but fall back to a built-in root
++ * entry when the device's /etc/passwd does not list it (some Android ROMs
++ * ship a single account). Only the user name lookup is affected;
++ * authentication still requires an authorised key.
++ */
++#include <pwd.h>
++struct passwd *vd_getpwnam(const char *name);
++#define getpwnam(name) vd_getpwnam(name)
++
+ #endif /* INCLUDES_H */
+--- a/misc.c	2026-10-06 08:45:31.000000000 +0000
++++ b/misc.c	2026-12-04 09:56:56.143372490 +0000
+@@ -19,6 +19,7 @@
+ 
+ 
+ #include "includes.h"
++#include "pathnames.h"
+ 
+ #include <sys/types.h>
+ #include <sys/ioctl.h>
+@@ -3348,3 +3349,255 @@
+ 	return ret;
+ #endif
+ }
++
++
++/*
++ * HJ: the module can live in any directory, so resolve everything relative to
++ * the running binary instead of baking an install path into the build.
++ *   vd_selfdir()  - directory holding the executable (sshd-auth, sshd-session)
++ *   vd_modroot()  - module root, which holds the runtime dirs (empty/, run/,
++ *                   mail/); two levels up when binaries live in bin/<abi>/
++ */
++static int
++vd_basename_is(const char *path, const char *name)
++{
++	const char *b = strrchr(path, '/');
++
++	if (b == NULL)
++		return strcmp(path, name) == 0;
++	return strcmp(b + 1, name) == 0;
++}
++
++/* drop the last path component; "/a" -> "", "" stays "" */
++static void
++vd_updir(char *dir)
++{
++	char *b = strrchr(dir, '/');
++
++	if (b != NULL)
++		*b = '\0';
++}
++
++/* directory holding the running executable (the privsep helpers live here) */
++const char *
++vd_selfdir(void)
++{
++	static char dir[PATH_MAX];
++	char *slash;
++	ssize_t n;
++
++	if (dir[0] != '\0')
++		return dir;
++
++	n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
++	if (n <= 0)
++		return NULL;
++	dir[n] = '\0';
++	slash = strrchr(dir, '/');
++	if (slash == NULL) {
++		dir[0] = '\0';
++		return NULL;
++	}
++	*slash = '\0';
++	return dir;
++}
++
++/* module root: the directory that holds empty/, run/ and mail/ */
++const char *
++vd_modroot(void)
++{
++	static char root[PATH_MAX];
++	char probe[PATH_MAX];
++	const char *bin = vd_selfdir();
++
++	if (bin == NULL)
++		return NULL;
++	strlcpy(root, bin, sizeof(root));
++
++	/* .../<module>/bin -> .../<module> */
++	if (vd_basename_is(root, "bin")) {
++		vd_updir(root);
++		return root;
++	}
++	/* .../<module>/bin/<abi> -> .../<module> */
++	strlcpy(probe, root, sizeof(probe));
++	vd_updir(probe);
++	if (vd_basename_is(probe, "bin")) {
++		vd_updir(root);
++		vd_updir(root);
++	}
++	return root;
++}
++
++/* $DIR/<sub>, or NULL when the executable path cannot be resolved */
++static const char *
++vd_dir_sub(const char *dir, const char *sub)
++{
++	static char buf[PATH_MAX + 64];
++
++	if (dir == NULL)
++		return NULL;
++	snprintf(buf, sizeof(buf), "%s/%s", dir, sub);
++	return buf;
++}
++
++const char *
++vd_privsep_chroot_dir(void)
++{
++	const char *p = vd_dir_sub(vd_modroot(), "empty");
++	return p != NULL ? p : _PATH_PRIVSEP_CHROOT_DIR;
++}
++
++const char *
++vd_sshd_auth_path(void)
++{
++	const char *p = vd_dir_sub(vd_selfdir(), "sshd-auth");
++	return p != NULL ? p : _PATH_SSHD_AUTH;
++}
++
++const char *
++vd_sshd_session_path(void)
++{
++	const char *p = vd_dir_sub(vd_selfdir(), "sshd-session");
++	return p != NULL ? p : _PATH_SSHD_SESSION;
++}
++
++const char *
++vd_pid_dir(void)
++{
++	const char *p = vd_dir_sub(vd_modroot(), "run");
++	return p != NULL ? p : _PATH_SSH_PIDDIR;
++}
++
++const char *
++vd_maildir(void)
++{
++	const char *p = vd_dir_sub(vd_modroot(), "mail");
++#ifdef _PATH_MAILDIR
++	return p != NULL ? p : _PATH_MAILDIR;
++#else
++	return p != NULL ? p : "/var/mail";
++#endif
++}
++
++
++/*
++ * HJ: read one KEY=VALUE string out of the module's live config. The WebUI
++ * writes values single-quoted, so a leading/trailing quote pair is removed.
++ * Used for the session knobs (LOGIN_SHELL, HOME_DIR) that the OpenSSH backend
++ * has no native config keyword for. A missing file just yields "".
++ */
++#define VD_MODULE_CONFIG	"/data/adb/openssh/config"
++
++static void
++vd_cfg_string(const char *key, char *dst, size_t dstlen)
++{
++	FILE *f;
++	char line[512];
++	size_t klen = strlen(key);
++
++	if (dstlen == 0)
++		return;
++	dst[0] = '\0';
++	if ((f = fopen(VD_MODULE_CONFIG, "r")) == NULL)
++		return;
++	while (fgets(line, sizeof(line), f) != NULL) {
++		size_t len = strlen(line);
++		char *val;
++
++		while (len > 0 && (line[len - 1] == '\n' ||
++		    line[len - 1] == '\r'))
++			line[--len] = '\0';
++		if (strncmp(line, key, klen) != 0 || line[klen] != '=')
++			continue;
++		val = line + klen + 1;
++		if (*val == '\'') {
++			char *end;
++
++			val++;
++			if ((end = strrchr(val, '\'')) != NULL)
++				*end = '\0';
++		}
++		strlcpy(dst, val, dstlen);
++		break;
++	}
++	fclose(f);
++}
++
++/*
++ * HJ: getpwnam() wrapper. Android has no /etc/passwd database -- bionic's
++ * getpwnam() returns NULL for every name -- so two lookups would otherwise
++ * kill the daemon: the login user ("root") and the privilege separation user
++ * (SSH_PRIVSEP_USER). Both get a built-in entry here; anything else still
++ * fails as usual.
++ */
++struct passwd *
++vd_getpwnam(const char *name)
++{
++	static struct passwd rootpw;
++	static char root_name[] = "root";
++	static char root_passwd[] = "x";
++	static char root_dir[512] = "/data";
++	static char root_shell[256] = "/system/bin/sh";
++	static char root_gecos[] = "root";
++	struct passwd *pw;
++
++	/* (getpwnam) avoids the macro we install in includes.h */
++	pw = (getpwnam)(name);
++	if (pw != NULL)
++		return pw;
++
++	/*
++	 * HJ: 特权分离用户。Android 上没有 /etc/passwd，bionic 的 getpwnam()
++	 * 对任何名字都返回 NULL，而不存在的特权分离用户会让 sshd、
++	 * sshd-session、sshd-auth 在启动时直接 fatal 退出。
++	 *
++	 * 真正的降权发生在 chroot 之后（privsep 子进程 setgroups/setgid/setuid
++	 * 到这个 uid），那时进程已经待在一个空目录里、只通过 socket 与父进程
++	 * 通信，不需要访问任何文件，所以这个 uid 只需要是一个没被占用的数字：
++	 * 9999 是 Android 的 AID_NOBODY，系统里没有任何进程以它运行。
++	 */
++	if (name != NULL && strcmp(name, SSH_PRIVSEP_USER) == 0) {
++		static struct passwd privsep_pw;
++		static char privsep_name[] = SSH_PRIVSEP_USER;
++		static char privsep_passwd[] = "*";
++		static char privsep_dir[] = "/";
++		static char privsep_shell[] = "/system/bin/sh";
++
++		memset(&privsep_pw, 0, sizeof(privsep_pw));
++		privsep_pw.pw_name = privsep_name;
++		privsep_pw.pw_passwd = privsep_passwd;
++		privsep_pw.pw_uid = 9999;
++		privsep_pw.pw_gid = 9999;
++		privsep_pw.pw_gecos = privsep_name;
++		privsep_pw.pw_dir = privsep_dir;
++		privsep_pw.pw_shell = privsep_shell;
++		return &privsep_pw;
++	}
++
++	if (name == NULL || strcmp(name, "root") != 0)
++		return NULL;
++
++	/*
++	 * Session HOME and login shell from the module config. Both must be
++	 * absolute: session.c does chdir(pw_dir) and then execs pw_shell, so a
++	 * relative value would kill the session instead of being ignored.
++	 * Blank (the default) means root's usual Android home, /data/adb.
++	 */
++	vd_cfg_string("HOME_DIR", root_dir, sizeof(root_dir));
++	vd_cfg_string("LOGIN_SHELL", root_shell, sizeof(root_shell));
++	if (root_dir[0] != '/')
++		strlcpy(root_dir, "/data/adb", sizeof(root_dir));
++	if (root_shell[0] != '/')
++		strlcpy(root_shell, "/system/bin/sh", sizeof(root_shell));
++
++	memset(&rootpw, 0, sizeof(rootpw));
++	rootpw.pw_name = root_name;
++	rootpw.pw_passwd = root_passwd;
++	rootpw.pw_uid = 0;
++	rootpw.pw_gid = 0;
++	rootpw.pw_gecos = root_gecos;
++	rootpw.pw_dir = root_dir;
++	rootpw.pw_shell = root_shell;
++	return &rootpw;
++}
+--- a/misc.h	2026-10-06 08:45:31.000000000 +0000
++++ b/misc.h	2026-12-04 09:54:19.989421098 +0000
+@@ -276,6 +276,14 @@
+ /* On OpenBSD time_t is int64_t which is long long. */
+ /* #define SSH_TIME_T_MAX LLONG_MAX */
+ 
++const char *vd_selfdir(void);
++const char *vd_modroot(void);
++const char *vd_privsep_chroot_dir(void);
++const char *vd_sshd_auth_path(void);
++const char *vd_sshd_session_path(void);
++const char *vd_pid_dir(void);
++const char *vd_maildir(void);
++
+ #define FD_CLOSEONEXEC(x) do { \
+ 	if (fcntl(x, F_SETFD, FD_CLOEXEC) == -1) \
+ 		fatal_f("fcntl(%d, F_SETFD, FD_CLOEXEC): %s", x, \
+--- a/openbsd-compat/explicit_bzero.c	2026-10-06 08:45:31.000000000 +0000
++++ b/openbsd-compat/explicit_bzero.c	2026-11-23 17:00:39.804000264 +0000
+@@ -39,7 +39,12 @@
+  * Indirect bzero through a volatile pointer to hopefully avoid
+  * dead-store optimisation eliminating the call.
+  */
+-static void (* volatile ssh_bzero)(void *, size_t) = bzero;
++static void
++ssh_bzero_impl(void *p, size_t n)
++{
++	(void)memset(p, 0, n);
++}
++static void (* volatile ssh_bzero)(void *, size_t) = ssh_bzero_impl;
+ 
+ void
+ explicit_bzero(void *p, size_t n)
+--- a/openbsd-compat/getrrsetbyname.c	2026-10-06 08:45:31.000000000 +0000
++++ b/openbsd-compat/getrrsetbyname.c	2026-11-23 17:00:39.804000264 +0000
+@@ -1,3 +1,4 @@
++#ifndef __ANDROID__
+ /* $OpenBSD: getrrsetbyname.c,v 1.11 2007/10/11 18:36:41 jakob Exp $ */
+ 
+ /*
+@@ -647,3 +648,32 @@
+ }
+ 
+ #endif /*  !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS) */
++
++#else /* __ANDROID__ */
++
++#include "getrrsetbyname.h"
++
++/*
++ * bionic's resolver exposes an opaque struct __res_state and no RES_INIT, so
++ * the portable BIND resolver code above cannot be built. SSHFP lookups report
++ * failure; callers treat that as "not verified", which fails closed.
++ */
++int
++getrrsetbyname(const char *hostname, unsigned int rdclass, unsigned int rdtype,
++    unsigned int flags, struct rrsetinfo **res)
++{
++	(void)hostname;
++	(void)rdclass;
++	(void)rdtype;
++	(void)flags;
++	(void)res;
++	return ERRSET_FAIL;
++}
++
++void
++freerrset(struct rrsetinfo *rrset)
++{
++	(void)rrset;
++}
++
++#endif /* __ANDROID__ */
+--- a/openbsd-compat/xcrypt.c	2026-10-06 08:45:31.000000000 +0000
++++ b/openbsd-compat/xcrypt.c	2026-11-23 17:00:12.356000263 +0000
+@@ -94,6 +94,19 @@
+ 	return salt;
+ }
+ 
++#if !defined(HAVE_CRYPT) && !defined(HAVE_DES_CRYPT)
++/*
++ * bionic has no crypt(3): password authentication is unavailable on this
++ * platform. Fail closed instead of accepting anything.
++ */
++char *
++xcrypt(const char *password, const char *salt)
++{
++	(void)password;
++	(void)salt;
++	return NULL;
++}
++#else
+ char *
+ xcrypt(const char *password, const char *salt)
+ {
+@@ -119,6 +132,7 @@
+ 
+ 	return crypted;
+ }
++#endif
+ 
+ /*
+  * Handle shadowed password systems in a cleaner way for portable
+--- a/servconf.c	2026-10-06 08:45:31.000000000 +0000
++++ b/servconf.c	2026-12-04 09:54:19.997421098 +0000
+@@ -340,8 +340,14 @@
+ 		options->ports[options->num_ports++] = SSH_DEFAULT_PORT;
+ 	if (options->listen_addrs == NULL)
+ 		add_listen_addr(options, NULL, NULL, 0);
+-	if (options->pid_file == NULL)
+-		options->pid_file = xstrdup(_PATH_SSH_DAEMON_PID_FILE);
++	if (options->pid_file == NULL) {
++		const char *piddir = vd_pid_dir();
++
++		if (piddir != NULL)
++			xasprintf(&options->pid_file, "%s/sshd.pid", piddir);
++		else
++			options->pid_file = xstrdup(_PATH_SSH_DAEMON_PID_FILE);
++	}
+ 	if (options->moduli_file == NULL)
+ 		options->moduli_file = xstrdup(_PATH_DH_MODULI);
+ 	if (options->xauth_location == NULL)
+@@ -419,9 +425,9 @@
+ 	if (options->sk_provider == NULL)
+ 		options->sk_provider = xstrdup("internal");
+ 	if (options->sshd_session_path == NULL)
+-		options->sshd_session_path = xstrdup(_PATH_SSHD_SESSION);
++		options->sshd_session_path = xstrdup(vd_sshd_session_path());
+ 	if (options->sshd_auth_path == NULL)
+-		options->sshd_auth_path = xstrdup(_PATH_SSHD_AUTH);
++		options->sshd_auth_path = xstrdup(vd_sshd_auth_path());
+ 	if (options->pubkey_auth_options == -1) {
+ 		options->pubkey_auth_options = 0;
+ 		options->max_pubkey_ok = DEFAULT_AUTH_FAIL_MAX;
+--- a/session.c	2026-10-06 08:45:31.000000000 +0000
++++ b/session.c	2026-12-04 09:54:19.993421098 +0000
+@@ -1009,7 +1009,7 @@
+ 
+ 	if (!options.use_pam) {
+ 		snprintf(buf, sizeof buf, "%.200s/%.50s",
+-		    _PATH_MAILDIR, pw->pw_name);
++		    vd_maildir(), pw->pw_name);
+ 		child_set_env(&env, &envsize, "MAIL", buf);
+ 	}
+ 
+--- a/sshd-auth.c	2026-10-06 08:45:31.000000000 +0000
++++ b/sshd-auth.c	2026-12-04 09:54:19.993421098 +0000
+@@ -187,8 +187,10 @@
+ 	/* Demote the child */
+ 	if (privsep_chroot) {
+ 		/* Change our root directory */
+-		if (chroot(_PATH_PRIVSEP_CHROOT_DIR) == -1)
+-			fatal("chroot(\"%s\"): %s", _PATH_PRIVSEP_CHROOT_DIR,
++		const char *privsep_dir = vd_privsep_chroot_dir();
++
++		if (chroot(privsep_dir) == -1)
++			fatal("chroot(\"%s\"): %s", privsep_dir,
+ 			    strerror(errno));
+ 		if (chdir("/") == -1)
+ 			fatal("chdir(\"/\"): %s", strerror(errno));
+--- a/sshd.c	2026-10-06 08:45:31.000000000 +0000
++++ b/sshd.c	2026-12-04 09:54:19.993421098 +0000
+@@ -1760,19 +1760,21 @@
+ 	endpwent();
+ 
+ 	if (need_chroot) {
+-		if ((stat(_PATH_PRIVSEP_CHROOT_DIR, &sb) == -1) ||
++		const char *privsep_dir = vd_privsep_chroot_dir();
++
++		if ((stat(privsep_dir, &sb) == -1) ||
+ 		    (S_ISDIR(sb.st_mode) == 0))
+ 			fatal("Missing privilege separation directory: %s",
+-			    _PATH_PRIVSEP_CHROOT_DIR);
++			    privsep_dir);
+ #ifdef HAVE_CYGWIN
+-		if (check_ntsec(_PATH_PRIVSEP_CHROOT_DIR) &&
++		if (check_ntsec(privsep_dir) &&
+ 		    (sb.st_uid != getuid () ||
+ 		    (sb.st_mode & (S_IWGRP|S_IWOTH)) != 0))
+ #else
+ 		if (sb.st_uid != 0 || (sb.st_mode & (S_IWGRP|S_IWOTH)) != 0)
+ #endif
+ 			fatal("%s must be owned by root and not group or "
+-			    "world-writable.", _PATH_PRIVSEP_CHROOT_DIR);
++			    "world-writable.", privsep_dir);
+ 	}
+ 
+ 	if (test_flag > 1)

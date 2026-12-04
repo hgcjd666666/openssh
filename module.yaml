@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/KernelSU-Modules/tools/main/schemas/module.schema.json
+schemaVersion: 1
+id: openssh
+name: OpenSSH
+summary: KernelSU/APatch/Magisk 上的独立 root SSH 服务，基于 OpenSSH 10.6p1，端口、密钥、密码和启动行为全部在 WebUI 里管理。
+description: README.md
+license: Apache-2.0
+homepage: https://github.com/hgcjd666666/openssh
+tags:
+  - kernelsu
+  - apatch
+  - magisk
+  - root
+  - ssh
+  - openssh
+  - sftp
+  - webui
+compatibility:
+  architectures:
+    - arm64-v8a
+release:
+  assetPattern: "openssh-*.zip"

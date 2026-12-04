@@ -1,0 +1,6 @@
+id=openssh
+name=OpenSSH
+version=v0.2
+versionCode=2
+author=HJ
+description=独立的、拥有 root 权限的 SSH 服务，OpenSSH 10.6p1 后端（arm64）。原生支持 OpenSSH 的 host-bound 公钥认证，端口、监听、密钥、密码、转发全部在 WebUI 里管理，无在线更新功能。警告：登录默认是 ROOT shell。

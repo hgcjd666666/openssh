@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<!--
+  ======================================================================
+   OpenSSH  ::  独立的、可配置的、拥有 root 权限的 SSH 服务
+   后端：OpenSSH 10.6p1（arm64）。WebUI 负责配置服务、管理公钥与密码。
+
+   WebUI 骨架、样式与交互取自 VD171/VD-dropbear（Apache-2.0），
+   已移除其中的 VDLU 在线更新组件，并汉化、适配 OpenSSH 后端。
+   上游项目：https://github.com/VD171/VD-dropbear
+   SPDX-License-Identifier: Apache-2.0
+  ======================================================================
+-->
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>OpenSSH</title>
+<style>
+  :root{
+    --bg:#0b0e14; --bg2:#121722; --card:#161c28; --line:#242c3a;
+    --fg:#e8ecf3; --muted:#9aa4b2; --green:#36e86a; --green2:#17c74a;
+    --red:#ff5c6c; --amber:#f2b134; --silver:#d7dce3;
+    --hover:#39465a; --track:#2a3444; --thumb:#cfd6e0;
+    --toastbg:#0f141d; --toastfg:#e8ecf3;
+    --warnbg:rgba(255,92,108,.08); --warnline:rgba(255,92,108,.35); --warnfg:#ffd4d9;
+    --radius:14px;
+  }
+  /* Dark is the default (:root). Light auto-follows the device theme (data-theme="auto")
+     and is also selectable (data-theme="light"); the header toggle cycles the three. STANDARDS 9. */
+  :root[data-theme="light"]{
+    --bg:#f4f6fa; --bg2:#eaeef4; --card:#ffffff; --line:#d5dbe4;
+    --fg:#1a2130; --muted:#5b6575; --green:#0f9d58; --green2:#0c8a4b;
+    --red:#d32f3f; --amber:#8a5d00; --silver:#3a4150;
+    --hover:#b8c0cc; --track:#c4ccd6; --thumb:#ffffff;
+    --toastbg:#2a3242; --toastfg:#f4f6fa;
+    --warnbg:#fdecee; --warnline:#f3b6bd; --warnfg:#8a1f2b;
+  }
+  @media (prefers-color-scheme: light){
+    :root[data-theme="auto"]{
+      --bg:#f4f6fa; --bg2:#eaeef4; --card:#ffffff; --line:#d5dbe4;
+      --fg:#1a2130; --muted:#5b6575; --green:#0f9d58; --green2:#0c8a4b;
+      --red:#d32f3f; --amber:#8a5d00; --silver:#3a4150;
+      --hover:#b8c0cc; --track:#c4ccd6; --thumb:#ffffff;
+      --toastbg:#2a3242; --toastfg:#f4f6fa;
+      --warnbg:#fdecee; --warnline:#f3b6bd; --warnfg:#8a1f2b;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--bg); color:var(--fg);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    font-size:15px; line-height:1.45;
+    padding:16px; padding-bottom:48px; max-width:720px; margin:0 auto;
+  }
+  h1{font-size:0;margin:0}
+  header{display:flex;align-items:center;gap:12px;margin:4px 0 14px}
+  header .brand{display:flex;flex-direction:column}
+  header .brand b{font-size:20px;letter-spacing:-.3px}
+  header .brand b span{color:var(--green)}
+  header .brand small{color:var(--muted)}
+  .pill{margin-left:auto;font-size:12px;color:var(--muted);border:1px solid var(--line);
+    padding:3px 9px;border-radius:999px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px;margin:12px 0}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);
+    margin:0 0 12px}
+  .warn{background:var(--warnbg);border:1px solid var(--warnline);color:var(--warnfg);
+    border-radius:var(--radius);padding:12px 14px;margin:12px 0;font-size:13.5px}
+  .warn b{color:var(--red)}
+  .status-row{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .dot{width:11px;height:11px;border-radius:50%;background:var(--muted);flex:0 0 auto}
+  .dot.on{background:var(--green);box-shadow:0 0 10px var(--green)}
+  .dot.off{background:var(--red)}
+  .status-row .s-main{font-weight:600}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:13.5px}
+  .grid div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--line);
+    padding:5px 0}
+  .grid span{color:var(--muted)} .grid b{font-weight:600;word-break:break-all;text-align:right}
+  .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+  button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--bg2);
+    color:var(--fg);border-radius:10px;padding:9px 14px;transition:.15s}
+  button:hover{border-color:var(--hover)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.primary{background:linear-gradient(180deg,var(--green),var(--green2));color:#06240f;
+    border-color:transparent;font-weight:700}
+  button.danger{color:var(--red);border-color:rgba(255,92,108,.35)}
+  button.ghost{background:transparent}
+  label.field{display:block;margin:0 0 12px}
+  label.field .lab{display:block;font-size:13px;margin-bottom:5px}
+  label.field .help{color:var(--muted);font-size:12px;margin-top:4px}
+  input[type=text],input[type=number],input[type=password],select,textarea{
+    width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);
+    border-radius:10px;padding:9px 11px;font:inherit}
+  textarea{resize:vertical;min-height:70px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+  .toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:9px 0;border-bottom:1px solid var(--line)}
+  .toggle:last-child{border-bottom:0}
+  .toggle .tl{font-size:14px}
+  .toggle .help{color:var(--muted);font-size:12px;margin-top:2px}
+  .sw{position:relative;width:46px;height:26px;flex:0 0 auto}
+  .sw input{opacity:0;width:0;height:0;position:absolute}
+  .sw .track{position:absolute;inset:0;background:var(--track);border-radius:999px;transition:.15s}
+  .sw .track::before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;
+    background:var(--thumb);border-radius:50%;transition:.15s}
+  .sw input:focus-visible + .track{outline:2px solid var(--green);outline-offset:2px}
+  .sw input:checked + .track{background:var(--green2)}
+  .sw input:checked + .track::before{transform:translateX(20px);background:#eafff0}
+  .list{margin:0;padding:0;list-style:none}
+  .list li{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);
+    font-size:13px}
+  .list li:last-child{border-bottom:0}
+  .list .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--silver);
+    word-break:break-all;flex:1}
+  .empty{color:var(--muted);font-size:13px;padding:8px 0}
+  .mhint{font-size:12px;color:var(--muted)}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--toastbg);
+    border:1px solid var(--line);color:var(--toastfg);padding:10px 16px;border-radius:10px;
+    font-size:13.5px;opacity:0;pointer-events:none;transition:.2s;max-width:90%;z-index:9}
+  .toast.show{opacity:1}
+  .toast.err{border-color:rgba(255,92,108,.5)}
+  footer{color:var(--muted);font-size:12px;text-align:center;margin-top:22px;line-height:1.7}
+  footer a{color:var(--green)}
+  .sub{color:var(--muted);font-size:12.5px;margin:-4px 0 12px}
+  .tabs{display:flex;gap:2px;overflow-x:auto;margin:14px 0 2px;border-bottom:1px solid var(--line);
+    -webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{flex:1 0 auto;background:transparent;border:0;border-bottom:2px solid transparent;
+    border-radius:0;color:var(--muted);padding:10px 14px;font-size:13px;font-weight:600;white-space:nowrap}
+  .tabs button:hover{color:var(--fg);border-color:transparent}
+  .tabs button.active{color:var(--fg);border-bottom-color:var(--green)}
+  .tabpanel{display:none;margin-top:12px}
+  .tabpanel.active{display:block;animation:fade .18s ease}
+  @keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+  /* a11y: a visible keyboard-focus ring everywhere (pointer taps stay ring-free via :focus-visible). */
+  button:focus-visible,a:focus-visible,select:focus-visible,[role=tab]:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+  .icon-btn{background:transparent;border:1px solid var(--line);color:var(--muted);width:34px;height:34px;
+    padding:0;border-radius:9px;font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+  .icon-btn:hover{color:var(--fg);border-color:var(--hover)}
+  @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+<script>
+/* 无闪烁主题：首帧前应用已保存的偏好（auto|dark|light） */
+(function(){try{var t=localStorage.getItem("vdssh-theme")||"auto";document.documentElement.setAttribute("data-theme",t);}catch(e){}})();
+</script>
+</head>
+<body>
+<h1>OpenSSH</h1>
+<header>
+  <img src="assets/logo-icon.svg" alt="" width="40" height="40">
+  <div class="brand"><b>Open<span>SSH</span></b><small id="verLine">root 权限的 SSH 服务</small></div>
+  <span class="pill" id="abiPill">-</span>
+  <button class="icon-btn" id="themeBtn" type="button" aria-label="主题（跟随系统 / 深色 / 浅色）" title="主题">&#9789;</button>
+</header>
+
+<div class="warn">
+  <b>登录默认得到一个 ROOT shell。</b>任何能登录的人都能完全控制这台设备。
+  优先用密钥；只在你信任的网络上监听；没有特别理由不要把端口暴露到公网。
+</div>
+
+<nav class="tabs" id="tabs" role="tablist" aria-label="页面">
+  <button class="active" role="tab" id="tabbtn-status"   aria-controls="tab-status"   aria-selected="true"              data-tab="status">状态</button>
+  <button              role="tab" id="tabbtn-settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1" data-tab="settings">设置</button>
+  <button              role="tab" id="tabbtn-keys"     aria-controls="tab-keys"     aria-selected="false" tabindex="-1" data-tab="keys">公钥</button>
+  <button              role="tab" id="tabbtn-pw"       aria-controls="tab-pw"       aria-selected="false" tabindex="-1" data-tab="pw">密码</button>
+</nav>
+
+<!-- 状态 -->
+<section class="card tabpanel active" id="tab-status" role="tabpanel" aria-labelledby="tabbtn-status" tabindex="0">
+  <h2>状态</h2>
+  <div class="status-row">
+    <span class="dot" id="dot" aria-hidden="true"></span>
+    <span class="s-main" id="sMain">检测中…</span>
+  </div>
+  <div class="grid">
+    <div><span>PID</span><b id="sPid">-</b></div>
+    <div><span>端口</span><b id="sPort">-</b></div>
+    <div><span>启动模式</span><b id="sMode">-</b></div>
+    <div><span>凭据加密已解锁</span><b id="sCe">-</b></div>
+    <div><span>ABI</span><b id="sAbi">-</b></div>
+    <div><span>密钥目录</span><b id="sStore">-</b></div>
+    <div style="grid-column:1/-1"><span>主机密钥指纹</span><b id="sFp">-</b></div>
+  </div>
+  <div class="btns">
+    <button class="primary" id="btnStart">启动</button>
+    <button id="btnRestart">重启</button>
+    <button class="danger" id="btnStop">停止</button>
+    <button class="ghost" id="btnRefresh">刷新</button>
+  </div>
+</section>
+
+<!-- 设置 -->
+<section class="card tabpanel" id="tab-settings" role="tabpanel" aria-labelledby="tabbtn-settings" tabindex="0">
+  <h2>设置</h2>
+  <div id="toggles"></div>
+  <div id="fields" style="margin-top:12px"></div>
+  <div class="btns">
+    <button class="primary" id="btnSave">保存并重启</button>
+    <button id="btnSaveOnly">仅保存</button>
+    <button class="ghost" id="btnReload">重新加载</button>
+  </div>
+</section>
+
+<!-- 公钥 -->
+<section class="card tabpanel" id="tab-keys" role="tabpanel" aria-labelledby="tabbtn-keys" tabindex="0">
+  <h2>已授权的公钥</h2>
+  <ul class="list" id="keyList"><li class="empty">加载中…</li></ul>
+  <label class="field" style="margin-top:12px">
+    <span class="lab">添加公钥</span>
+    <textarea id="newKey" placeholder="ssh-ed25519 AAAA… 备注"></textarea>
+  </label>
+  <div class="btns"><button class="primary" id="btnAddKey">添加</button></div>
+</section>
+
+<!-- 密码 -->
+<section class="card tabpanel" id="tab-pw" role="tabpanel" aria-labelledby="tabbtn-pw" tabindex="0">
+  <h2>密码账户</h2>
+  <div class="sub">登录账户固定是 <b>root</b>（Android 没有 passwd 数据库，模块只认这一个）。
+    哈希用 PBKDF2-HMAC-SHA256 在本页算好再传，密码本身不会离开这个页面。</div>
+  <ul class="list" id="pwList"><li class="empty">加载中…</li></ul>
+  <label class="field" style="margin-top:12px"><span class="lab">用户</span>
+    <select id="pwUser">
+      <option value="root" selected>root</option>
+    </select></label>
+  <label class="field"><span class="lab">密码</span>
+    <input type="password" id="pwPass" autocomplete="new-password"></label>
+  <label class="field"><span class="lab">确认密码</span>
+    <input type="password" id="pwPass2" autocomplete="new-password"></label>
+  <div class="mhint" id="pwHint"></div>
+  <div class="btns"><button class="primary" id="btnSetPw" disabled>设置密码</button></div>
+</section>
+
+<footer>
+  OpenSSH · 后端 OpenSSH 10.6p1 · WebUI 基于
+  <a href="https://github.com/VD171/VD-dropbear" target="_blank" rel="noopener">VD-dropbear</a>（Apache-2.0）
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const SH = "/data/adb/modules/openssh/common/openssh-webui.sh";
+
+/* ---- ksu.exec 桥（KernelSU / APatch / WebUI-X 兼容） ---- */
+function exec(cmd, opts = {}) {
+  return new Promise((resolve, reject) => {
+    if (typeof ksu === "undefined" || !ksu.exec) {
+      reject(new Error("请在 root 管理器的 WebUI 中打开此页面。"));
+      return;
+    }
+    const cb = "__vdssh_" + Date.now() + "_" + Math.floor(Math.random() * 1e6);
+    window[cb] = (errno, stdout, stderr) => {
+      try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+      resolve({ errno: Number(errno) || 0, stdout: stdout || "", stderr: stderr || "" });
+    };
+    try { ksu.exec(cmd, JSON.stringify(opts), cb); }
+    catch (e) { reject(e); }
+  });
+}
+// shell 单引号转义：靠引号本身保证命令串安全，不依赖字符集假设
+const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
+// 非零退出且 stdout 没有以 err 开头的说明时，合成一个错误串，交给统一的 err 判断
+function apiErr(r){ return (r.errno && !(r.stdout || "").trim().startsWith("err"))
+  ? "err: 命令失败（exit " + r.errno + (r.stderr ? ": " + r.stderr.trim() : "") + "）" : r.stdout; }
+async function api(verb, arg) {
+  const cmd = "sh " + SH + " " + verb + (arg ? " " + shq(arg) : "");
+  return apiErr(await exec(cmd));
+}
+async function apiIn(verb, b64, arg) {
+  const cmd = "printf %s '" + b64 + "' | sh " + SH + " " + verb + (arg ? " " + shq(arg) : "");
+  return apiErr(await exec(cmd));
+}
+// 后端的失败信息本身就是中文，以 "err: " 开头，这里只负责剥掉前缀
+function errText(s){
+  const m = String(s || "").trim();
+  if (m.startsWith("err: ")) return m.slice(5);
+  return m;
+}
+
+/* ---- 工具 ---- */
+const $ = s => document.querySelector(s);
+const enc = new TextEncoder(), dec = new TextDecoder();
+function b64enc(str){ const u=enc.encode(str); let s=""; u.forEach(b=>s+=String.fromCharCode(b)); return btoa(s); }
+function b64dec(b64){ const s=atob(b64); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i); return dec.decode(u); }
+function toast(msg, err){ const t=$("#toast"); t.textContent=msg; t.className="toast show"+(err?" err":""); setTimeout(()=>t.className="toast",2400); }
+function esc(s){ return (s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function hex(u8){ return Array.from(u8).map(b=>b.toString(16).padStart(2,"0")).join(""); }
+
+/* ---- 配置结构（这些字段直接对应 sshd_config 里的指令） ---- */
+const TOGGLES = [
+  ["START_IN_BFU","使用设备加密存储（BFU）","开（默认）：密钥放设备加密存储，不解锁就能登录。关：密钥改放凭据加密存储（AFU），解锁后才能登录，更抗物理取证。"],
+  ["LISTEN_LOOPBACK","监听本机","仅 127.0.0.1 / ::1。"],
+  ["LISTEN_ALL","监听所有网卡","会把这台设备暴露在它所在的每个网络上。"],
+  ["LISTEN_IPV4","IPv4",""],
+  ["LISTEN_IPV6","IPv6",""],
+  ["HIDE_IDENT","隐藏版本 banner","OpenSSH 后端只能改版本追加字段，主版本号仍会出现在 banner 里，所以默认关闭。"],
+  ["PUBKEY_AUTH","公钥登录",""],
+  ["PASSWORD_AUTH","密码登录","密码登录同样是 root 权限；密钥更安全。"],
+  ["ALLOW_LOCAL_FORWARD","允许本地端口转发",""],
+  ["ALLOW_REMOTE_FORWARD","允许远程端口转发",""],
+  ["GATEWAY_PORTS","网关端口","让转发的远程端口可以绑定到所有网卡。"],
+];
+const FIELDS = [
+  ["PORT","端口","number"],
+  ["LISTEN_ADDRESSES","额外监听地址","text","逗号分隔：地址 或 地址:端口（IPv4/IPv6 均可）。"],
+  ["IDENT_STRING","自定义 banner 追加串","text","留空 = 不改动。"],
+  ["MAX_AUTH_TRIES","最大认证尝试次数","number"],
+  ["LOGIN_SHELL","登录 shell","text","留空 = 账户默认（/system/bin/sh）。"],
+  ["HOME_DIR","HOME 目录","text","留空 = /data。"],
+  ["EXTRA_ENV","额外环境变量","text","K=V;K2=V2"],
+  ["IDLE_TIMEOUT","空闲超时（秒）","number"],
+  ["KEEPALIVE","保活间隔（秒）","number"],
+  ["HOSTKEY_TYPE","主机密钥类型","select",["ed25519","rsa","ecdsa"]],
+];
+let CFG = {};
+
+/* ---- 渲染 ---- */
+function renderForm(){
+  $("#toggles").innerHTML = TOGGLES.map(([k,lab,help])=>`
+    <div class="toggle"><div><div class="tl">${esc(lab)}</div>${help?`<div class="help">${esc(help)}</div>`:""}</div>
+      <label class="sw"><input type="checkbox" role="switch" aria-label="${esc(lab)}" data-k="${k}" ${CFG[k]==="1"?"checked":""}><span class="track"></span></label>
+    </div>`).join("");
+  $("#fields").innerHTML = FIELDS.map(f=>{
+    const [k,lab,type,extra]=f; const v=esc(CFG[k]||"");
+    let ctl;
+    if(type==="select") ctl=`<select data-k="${k}">${extra.map(o=>`<option ${CFG[k]===o?"selected":""}>${o}</option>`).join("")}</select>`;
+    else ctl=`<input type="${type}" data-k="${k}" value="${v}">`;
+    const help=(type!=="select"&&extra)?`<div class="help">${esc(extra)}</div>`:"";
+    return `<label class="field"><span class="lab">${esc(lab)}</span>${ctl}${help}</label>`;
+  }).join("");
+}
+function collectForm(){
+  const out={};
+  document.querySelectorAll("[data-k]").forEach(el=>{
+    const k=el.dataset.k;
+    if(el.type==="checkbox") out[k]=el.checked?"1":"0";
+    else out[k]=el.value;
+  });
+  return out;
+}
+
+/* ---- 状态 ---- */
+function parseKV(txt){ const o={}; txt.split("\n").forEach(l=>{const i=l.indexOf("=");if(i>0)o[l.slice(0,i)]=l.slice(i+1);}); return o; }
+async function refreshStatus(){
+  let s;
+  try { s=parseKV(await api("status")); } catch(e){ toast(e.message,true); $("#sMain").textContent="不可用"; return; }
+  const run=s.running==="1";
+  $("#dot").className="dot "+(run?"on":"off");
+  $("#sMain").textContent=run?"运行中":"已停止";
+  $("#sPid").textContent=s.pid||"-";
+  $("#sPort").textContent=s.port||"-";
+  $("#sMode").textContent=(s.mode||"-")+(s.mode==="BFU"?"（解锁前启动）":"（解锁后启动）");
+  $("#sCe").textContent=s.ce_ready==="1"?"是":"否";
+  $("#sAbi").textContent=s.abi||"-"; $("#abiPill").textContent=s.abi||"-";
+  $("#sStore").textContent=s.secret_dir||"-";
+  $("#sFp").textContent=s.hostkey_fp||"（尚未生成）";
+  if(s.version) $("#verLine").textContent="root 权限的 SSH 服务 · "+s.version;
+}
+
+/* ---- 配置读写 ---- */
+async function loadConfig(){
+  const txt=await api("get-config"); CFG={};
+  txt.split("\n").forEach(l=>{ const t=l.split("\t"); if(t[0]) CFG[t[0]]=t[1]?b64dec(t[1]):""; });
+  renderForm();
+}
+async function saveConfig(restart){
+  const data=collectForm();
+  const blob=Object.entries(data).map(([k,v])=>k+"="+v).join("\n");
+  const out=await apiIn("set-config",b64enc(blob));
+  if(out.trim().startsWith("err")){ toast(errText(out),true); return; }
+  const bad=await api("test-config");
+  if(bad.trim()){ toast("配置有语法错误："+(bad.trim().split("\n")[0]||""),true); return; }
+  if(restart===false){ toast("已保存（未重启，配置在下次启动时生效）"); await loadConfig(); return; }
+  toast("已保存，正在重启…");
+  await api("restart"); await refreshStatus(); await loadConfig();
+}
+
+/* ---- 公钥 ---- */
+async function loadKeys(){
+  const txt=await api("list-keys"); const ul=$("#keyList");
+  const rows=txt.split("\n").filter(Boolean);
+  if(!rows.length){ ul.innerHTML='<li class="empty">还没有公钥。</li>'; return; }
+  ul.innerHTML=rows.map(r=>{ const t=r.split("\t"); const idx=t[0]; const key=b64dec(t[1]);
+    const label=key.length>54?key.slice(0,28)+"…"+key.slice(-16):key;
+    return `<li><span class="mono">${esc(label)}</span><button class="danger ghost" data-del="${esc(idx)}">删除</button></li>`;
+  }).join("");
+  ul.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{ const o=await api("del-key",b.dataset.del); if(o.trim().startsWith("err")){ toast(errText(o),true); return; } toast("已删除"); loadKeys(); });
+}
+async function addKey(){
+  const v=$("#newKey").value.trim(); if(!v){ toast("粘贴一个公钥",true); return; }
+  const out=await apiIn("add-key",b64enc(v));
+  if(out.trim().startsWith("err")){ toast(errText(out),true); return; }
+  $("#newKey").value=""; toast("已添加"); loadKeys();
+}
+
+/* ---- 密码 ---- */
+async function loadPw(){
+  const txt=await api("list-pw"); const ul=$("#pwList");
+  const rows=txt.split("\n").filter(Boolean);
+  if(!rows.length){ ul.innerHTML='<li class="empty">还没有密码账户。</li>'; return; }
+  ul.innerHTML=rows.map(r=>{ const u=b64dec(r);
+    return `<li><span class="mono">${esc(u)}</span><button class="danger ghost" data-u="${esc(u)}">删除</button></li>`;
+  }).join("");
+  ul.querySelectorAll("[data-u]").forEach(b=>b.onclick=async()=>{ const o=await api("del-pw",b.dataset.u); if(o.trim().startsWith("err")){ toast(errText(o),true); return; } toast("已删除账户"); loadPw(); });
+}
+function updatePwMeter(){
+  const p=$("#pwPass").value, p2=$("#pwPass2").value;
+  $("#pwHint").textContent = (p2 && p!==p2) ? "两次输入不一致。" : "";
+  $("#btnSetPw").disabled=!(p && p===p2);
+}
+const PW_ITERATIONS=600000; // OWASP 2023 对 PBKDF2-HMAC-SHA256 的下限；固定不可调
+async function pbkdf2Spec(password, iterations){
+  const salt=crypto.getRandomValues(new Uint8Array(16));
+  const key=await crypto.subtle.importKey("raw",enc.encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,256);
+  return "pbkdf2-sha256$"+iterations+"$"+hex(salt)+"$"+hex(new Uint8Array(bits));
+}
+async function setPw(){
+  const user=$("#pwUser").value.trim(), p=$("#pwPass").value, p2=$("#pwPass2").value;
+  const iter=PW_ITERATIONS;
+  if(!/^[A-Za-z0-9_]+$/.test(user)){ toast("用户名无效",true); return; }
+  if(!p||p!==p2){ toast("检查一下密码",true); return; }
+  if(!(window.crypto&&crypto.subtle)){ toast("此环境没有 WebCrypto",true); return; }
+  $("#btnSetPw").disabled=true;
+  try{
+    const spec=await pbkdf2Spec(p,iter);
+    const out=await apiIn("set-pw",b64enc(spec),user);
+    if(out.trim().startsWith("err")){ toast(errText(out),true); return; }
+    $("#pwPass").value=""; $("#pwPass2").value=""; updatePwMeter();
+    toast("已为 "+user+" 设置密码"); loadPw();
+  }catch(e){ toast(String(e.message||e),true); }
+  finally{ updatePwMeter(); }
+}
+
+/* ---- 绑定 ---- */
+$("#btnStart").onclick=async()=>{ toast("正在启动…"); $("#sMain").textContent="…"; await api("start"); refreshStatus(); };
+$("#btnStop").onclick=async()=>{ toast("正在停止…"); await api("stop"); refreshStatus(); };
+$("#btnRestart").onclick=async()=>{ toast("正在重启…"); await api("restart"); refreshStatus(); };
+$("#btnRefresh").onclick=refreshStatus;
+$("#btnSave").onclick=()=>saveConfig(true);
+$("#btnSaveOnly").onclick=()=>saveConfig(false);
+$("#btnReload").onclick=loadConfig;
+$("#btnAddKey").onclick=addKey;
+$("#btnSetPw").onclick=setPw;
+["#pwPass","#pwPass2"].forEach(s=>$(s).addEventListener("input",updatePwMeter));
+
+/* ---- 标签页（ARIA tablist：焦点漫游 + 方向键/Home/End 键盘导航） ---- */
+const tabBtns=Array.from(document.querySelectorAll("#tabs [role=tab]"));
+function selectTab(b,focus){
+  const t=b.dataset.tab;
+  tabBtns.forEach(x=>{ const on=x===b;
+    x.classList.toggle("active",on); x.setAttribute("aria-selected",on?"true":"false"); x.tabIndex=on?0:-1; });
+  document.querySelectorAll(".tabpanel").forEach(p=>p.classList.toggle("active",p.id==="tab-"+t));
+  if(focus) b.focus();
+}
+tabBtns.forEach((b,i)=>{
+  b.onclick=()=>selectTab(b);
+  b.onkeydown=e=>{
+    let j=null;
+    if(e.key==="ArrowRight"||e.key==="ArrowDown") j=(i+1)%tabBtns.length;
+    else if(e.key==="ArrowLeft"||e.key==="ArrowUp") j=(i-1+tabBtns.length)%tabBtns.length;
+    else if(e.key==="Home") j=0; else if(e.key==="End") j=tabBtns.length-1;
+    if(j!==null){ e.preventDefault(); selectTab(tabBtns[j],true); }
+  };
+});
+
+/* ---- 主题切换（跟随系统 / 深色 / 浅色），持久化 ---- */
+(function(){
+  const order=["auto","dark","light"], sym={auto:"☼",dark:"☾",light:"☀"};
+  const btn=$("#themeBtn"); if(!btn) return;
+  function cur(){ try{ return localStorage.getItem("vdssh-theme")||"auto"; }catch(e){ return "auto"; } }
+  function apply(t){
+    document.documentElement.setAttribute("data-theme",t);
+    try{ localStorage.setItem("vdssh-theme",t); }catch(e){}
+    btn.textContent=sym[t]; btn.setAttribute("aria-label","主题："+t+"（点击切换）"); btn.title="主题："+t;
+  }
+  apply(cur());
+  btn.onclick=()=>apply(order[(order.indexOf(cur())+1)%order.length]);
+})();
+
+(async function init(){
+  try{
+    await refreshStatus();
+    await loadConfig();
+    await loadKeys();
+    await loadPw();
+    updatePwMeter();
+  }catch(e){ toast(String(e.message||e),true); }
+})();
+</script>
+</body>
+</html>
