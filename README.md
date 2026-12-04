@@ -1,5 +1,7 @@
 # OpenSSH
 
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
+
 KernelSU / APatch / Magisk 上的独立 root SSH 服务。后端是 **OpenSSH 10.6p1**，不是 Dropbear。
 
 模块自包含：`sshd` 和它的 privsep 子进程（`sshd-auth` / `sshd-session`）都是自己编的，
@@ -106,5 +108,3 @@ Magisk / APatch 会忽略这两个变量，按常规流程等下次开机生效�
 
 本模块自己的代码是 Apache-2.0。捆绑的 OpenSSH 是 BSD 样式，wolfSSL 是 GPL-3.0。
 详见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
-
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
