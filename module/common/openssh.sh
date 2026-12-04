@@ -147,12 +147,12 @@ vd_sshd_init() {
         echo "X11Forwarding no"
         echo "AllowAgentForwarding no"
         echo "PermitTunnel no"
-        echo "AllowTcpForwarding no"
+        echo "AllowTcpForwarding yes"
         echo "GatewayPorts no"
         echo
         [ -x "$VD_SFTP" ] && echo "Subsystem sftp $VD_SFTP"
         echo
-        echo "Port 2222"
+        echo "Port 22"
         echo "ListenAddress 127.0.0.1"
         echo "ListenAddress ::1"
     } > "$VD_SSHD_CONFIG" 2>/dev/null || return 1

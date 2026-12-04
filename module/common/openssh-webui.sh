@@ -186,7 +186,7 @@ case "$1" in
         if [ "$_cac" = "1" ]; then IDLE_TIMEOUT="$_cai"; else KEEPALIVE="$_cai"; fi
     fi
 
-    case "$(vd_sshd_get AllowTcpForwarding no | tr 'A-Z' 'a-z')" in
+    case "$(vd_sshd_get AllowTcpForwarding yes | tr 'A-Z' 'a-z')" in
         yes)    ALLOW_LOCAL_FORWARD=1; ALLOW_REMOTE_FORWARD=1 ;;
         local)  ALLOW_LOCAL_FORWARD=1; ALLOW_REMOTE_FORWARD=0 ;;
         remote) ALLOW_LOCAL_FORWARD=0; ALLOW_REMOTE_FORWARD=1 ;;
@@ -220,7 +220,7 @@ case "$1" in
     _V6="$(echo "$_listen"  | cut -d' ' -f4)"
     _ADDRS="$(echo "$_listen" | cut -d' ' -f5)"
     _L=0; _R=0
-    case "$(vd_sshd_get AllowTcpForwarding no | tr 'A-Z' 'a-z')" in
+    case "$(vd_sshd_get AllowTcpForwarding yes | tr 'A-Z' 'a-z')" in
         yes) _L=1; _R=1 ;; local) _L=1 ;; remote) _R=1 ;;
     esac
     _idle=0; _keep=0

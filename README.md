@@ -34,7 +34,7 @@ OpenSSH 的主机绑定公钥认证会把服务端主机密钥的公钥指纹签
 
 1. 在 KernelSU / APatch / Magisk 里刷入 `openssh-*.zip`。
 2. 重启，或从 WebUI 手动启动。
-3. 打开 WebUI 设置端口（默认 2222）和认证方式。
+3. 打开 WebUI 设置端口（默认 22）和认证方式。
 
 仅支持 `arm64-v8a`，`customize.sh` 会在其它架构上直接中止。
 
